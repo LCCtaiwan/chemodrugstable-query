@@ -4,7 +4,7 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs'),vm=require('node:vm');
 const src=fs.readFileSync(__dirname+'/local.js','utf8');
 const ctx={computeFlags:()=>[]};
-vm.runInNewContext(src.slice(0,src.indexOf('function mountCheck')),ctx);
+vm.runInNewContext(src.slice(0,src.indexOf('const el=id=>')),ctx);
 
 function fixture(){
   const master=[Array(80).fill('')], rules=[Array(22).fill('')];
@@ -44,4 +44,32 @@ test('no dilution or held rows do not return a range',()=>{
   const r=ctx.joinBook(f)[0].items;
   assert.equal(ctx.calculate(r[0],10,99).status,'manual');
   assert.equal(ctx.calculate(r[1],10,99).status,'na');
+});
+test('limit intersection, decimal rounding and open interval',()=>{
+ const r=ctx.joinBook(fixture())[0].items[0];
+ r.conc=['<',1];
+ assert.equal(ctx.reviewBag(r,100,null).range,'90.01–100');
+ assert.equal(ctx.reviewBag(r,100,90).kind,'bad');
+ assert.equal(ctx.reviewBag(r,100,90.01).kind,'match');
+ r.conc=null;r.stock=3;
+ assert.equal(ctx.reviewBag(r,1,null).range,'99.67–109.66');
+ r.bounds=[100,100];r.min=r.max=100;
+ assert.equal(ctx.reviewBag(r,1,null).range,'—');
+ r.stock=10;
+ assert.equal(ctx.reviewBag(r,10,null).range,'99');
+ assert.notEqual(ctx.reviewBag(r,10,100).kind,'match');
+});
+test('guard legacy associations, do not overwrite source fields',()=>{
+ const f=fixture();f[0][1][2]='TestAlias';
+ const old=[['OLD','TestAlias','TestAlias','M'],['OLD','TestAlias','Demo','X'],['OLD','TestAlias','TestAlias','Y'],['OLD','TestAlias','Demo','Z']];
+ f.push(old.map(r=>[r]));
+ const d=ctx.joinBook(f)[0];assert.equal(d.linked.length,4);assert.equal(d.monitor,'');
+ assert.equal(ctx.reviewBag(d.items[0],10,null).kind,'review');
+ f[0][2][2]='TestAlias';assert.throws(()=>ctx.joinBook(f));
+});
+test('preserve missing dose boundary',()=>{
+ const r=ctx.joinBook(fixture())[0].items[0];r.warn='check';r.note='<12 mg in NS 100 ml >12 mg in NS 200 ml';
+ assert.equal(ctx.reviewBag(r,12,null).range,'—');
+ assert.equal(ctx.reviewBag(r,13,null).kind,'out');
+ assert.equal(ctx.reviewBag(r,11,null).kind,'review');
 });
