@@ -51,7 +51,7 @@ async function readXlsx(file){
    }
    return rows
  }
- const master=await sheet('主管維護',80,[9]),ids=new Set(master.slice(1).map(r=>r[0])),legacy=[];
+ const master=await sheet('主管維護',95,[9]),ids=new Set(master.slice(1).map(r=>r[0])),legacy=[];
  for(const [name,width] of [['監控參數',4],['外滲處理',5],['eviq-Extravasation',7],['調配',4]]){
    legacy.push((await sheet('1151030_'+name,width,[])).slice(1).filter(r=>r[0]&&!ids.has(r[0])));
  }
@@ -63,60 +63,11 @@ function numberOf(s){
  if(!s)return null;
  return /^(?:\d{1,8}(?:\.\d{1,6})?|\.\d{1,6})$/.test(s)&&Number(s)>0?Number(s):NaN;
 }
-function checkNotes(r,compare){
- if(r.warn)return r.warn;
- if(r.condition==='總量≤'&&compare(r.max)>0n)return '超過原表總量上限。';
- if(r.minExclusive&&compare(r.minExclusive)<=0n)return '原表要求大於 '+r.minExclusive+' mL，請核對下限。';
- if(r.bounds){
-  const [lo,hi]=r.bounds;
-  if(compare(lo)<0n||compare(hi)>0n)return '總體積落在公式範圍內，但與原表列出的 '+(lo===hi?lo:lo+'–'+hi)+' mL 不一致，請核對。';
- }
- return '';
-}
-// Compare unrounded quantities, using exact decimal products for edge cases.
-function fraction(x){
- const [a,b='']=String(x).split('.');
- return [BigInt(a+b),10n**BigInt(b.length)];
-}
-function calculate(r,d,v){
- if(r.na)return {status:'na',label:'不適用',reason:r.block};
- if(r.block)return {status:'manual',label:'需人工核對',reason:r.block};
- if(!(d>0&&Number.isFinite(d)))return {status:'empty',label:'待輸入劑量'};
- const drug=d/r.stock,low=r.lo-drug,high=r.hi-drug;
- const [D,P]=fraction(d),[S,Q]=fraction(r.stock);
- const [V,W]=fraction(v>0&&Number.isFinite(v)?v:0);
- const totalNum=D*Q*W+V*S*P,totalDen=P*S*W;
- const compare=x=>{const [A,B]=fraction(x);return totalNum*B-A*totalDen};
- const z={drug,low,high};
- if(high<=0||low<0)return {...z,status:'manual',label:'需人工核對',reason:high<=0?'上限不大於 0，無正值區間。':'公式得出負的稀釋液下限，不自動修正。'};
- z.range=(low===0?'大於 0 至 '+fmt(high):low===high?fmt(low):fmt(low)+' – '+fmt(high));
- if(v===null)return {...z,status:r.warn?'manual':'info',label:r.warn?'需人工核對':'待輸入體積',reason:r.warn};
- if(!(v>0&&Number.isFinite(v)))return {...z,status:'invalid',label:'請檢查體積'};
- z.total=v+drug;z.concentration=d/z.total;
- if(r.conc){
-  const [op,min,max]=r.conc;
-  const cmp=x=>{const [a,b]=fraction(x);return D*totalDen*b-P*totalNum*a};
-  z.concOK=op==='range'?cmp(min)>=0n&&cmp(max)<=0n:op==='<'?cmp(min)<0n:op==='>'?cmp(min)>0n:op==='≥'?cmp(min)>=0n:cmp(min)<=0n;
- }
- const under=compare(r.lo)<0n,over=compare(r.hi)>0n;
- z.volume=under?'低於下限':over?'高於上限':'表列範圍內';
- const reasons=[];
- if(under||over){const gap=under?low-v:v-high;reasons.push(z.volume+' '+(gap<0.000001?'不到 0.000001':fmt(gap))+' mL。')}
- if(z.concOK===false)reasons.push('計算濃度不符合 L 欄數值條件。');
- const warning=under||over?r.warn:checkNotes(r,compare);
- z.warning=warning;
- if(warning)reasons.push(warning);
- if(under||over||z.concOK===false)return {...z,status:'bad',label:under||over?'體積'+z.volume:'濃度超出表列範圍',reason:reasons.join(' ')};
- if(warning)return {...z,status:'manual',label:'體積範圍內，需核對',reason:warning};
- return {...z,status:'ok',label:z.concOK===true?'體積、濃度符合':'體積符合',reason:z.concOK===true?'體積及濃度符合表列範圍。':'僅核對表列體積，未判定濃度。'};
-}
-
-// Fixed schema. Do not take cached spreadsheet formula values as clinical inputs.
 function joinBook([master, rules, legacy]) {
   const valid=ok=>{if(!ok)throw Error('欄位、代碼、規則或數值異常，請核對主管維護表。')};
   const pos=x=>typeof x==='number' && x>0 && x<1e7 && +x.toFixed(6)===x;
   const [h,...rows]=master,[header,...source]=rules;
-  valid(h[0]==='Drug ID' && h[3]==='原液濃度' && h[10]==='最終濃度條件' && h[79]==='eviQ 2 補充說明' &&
+  valid(h[80]==='五類規則' && h[94]==='目標總量 6 mL' && h[0]==='Drug ID' && h[3]==='原液濃度' && h[10]==='最終濃度條件' && h[79]==='eviQ 2 補充說明' &&
         header[17]==='Drug ID' && header[21]==='原列分類' && source.length===233 && rows.length===86);
   const keyed=new Map(source.map(b=>[b[17]+'｜'+b[18],b]));
   valid(keyed.size===source.length);
@@ -125,8 +76,20 @@ function joinBook([master, rules, legacy]) {
     const [id,brand,gen,stock,unit,origin,n,version,raw,,op,low,high,special]=row;
     valid([id,brand,gen].every(s=>typeof s==="string"&&s.trim()) && !ids.has(id) && Number.isInteger(n) && n>=0 && n<=6);
     ids.add(id);
-    valid(op==='未設定'||op==='區間'&&pos(low)&&pos(high)&&low<=high||op==='<'&&pos(high)||op==='≥'&&pos(low));
+    valid(op==='固定'&&pos(low)&&!high||op==='未設定'||op==='區間'&&pos(low)&&pos(high)&&low<=high||op==='<'&&pos(high)||op==='≥'&&pos(low));
     const conc=op==='未設定'?null:op==='區間'?['range',low,high]:[op,op==='<'?high:low];
+    const [cls,mode,lo,hi,fluidsRaw,state,reason,split,sourceUrl,...trg]=row.slice(80);
+    const targets=trg.filter(x=>x!==''),fluids=String(fluidsRaw||'').split('/').filter(Boolean);
+    const modes=['定液','定總','定濃','濃度','總量區間','分劑量定液','分劑量定總','依導管','依反應','需複核','不適用'];
+    const classes=['固定稀釋液體積','固定最終體積','固定最終濃度','最終濃度區間','特殊條件'];
+    valid(modes.includes(mode)&&cls===classes[Math.min(4,modes.indexOf(mode))]&&['試算','停算','待核'].includes(state));
+    if(state!=='停算'){
+     valid(!['需複核','不適用'].includes(mode)&&pos(stock)&&unit==='mg/mL'&&fluids.length&&fluids.every(x=>['NS','D5W','L-Ringers'].includes(x)));
+     if(mode==='定濃')valid(op==='固定');
+     if(mode==='濃度')valid(['區間','≥','<'].includes(op));
+     if(mode==='濃度'||mode==='總量區間')valid(targets.length&&targets.every(pos)&&(!lo||pos(lo))&&(!hi||pos(hi))&&(!lo||!hi||hi>=lo));
+     else if(mode!=='定濃'){valid(pos(lo));if(mode!=='定液'&&mode!=='定總')valid(pos(hi));if(mode.startsWith('分劑量'))valid(pos(split))}
+    }
     const items=[];
     for(let j=0;j<n;j++){
       const key=id+'｜'+(j+1), b=keyed.get(key);
@@ -135,9 +98,9 @@ function joinBook([master, rules, legacy]) {
       const hold=b[21],na=hold==='不適用',block=hold==='暫停'||na;
       valid(['暫停','不適用','另核對','可試算'].includes(hold));
       if(!na)valid(typeof liquid==='string'&&liquid.trim()&&pos(size));
-      if(!block)valid(['NS','D5W','L-Ringers'].includes(liquid)&&pos(stock)&&unit==='mg/mL'&&pos(lo)&&pos(hi)&&lo<=hi&&pos(size)&&liquid&&liquid!=='無');
-      const cap=Math.min(hi,Number((size*1.10).toFixed(8)));
-      if(!block)valid(lo<=cap);
+      if(!block)valid(['NS','D5W','L-Ringers'].includes(liquid)&&pos(stock)&&unit==='mg/mL'&&pos(size)&&liquid&&liquid!=='無');
+      const cap=hi;
+      
       items.push({liquid,size,note:b[16],stock,lo,hi:cap,na,block:block?b[15]||'原列暫停':'',warn:hold==='另核對'?b[15]||'需另核對':'',
         bag:na?'無':liquid+' '+size+' mL'+(b[20]?' '+b[20]:''),conc:b[16]?conc:null,
         bounds:b[14]==='區間'?[b[12],b[13]]:null,minExclusive:b[14]==='>'?b[12]:null,
@@ -147,7 +110,7 @@ function joinBook([master, rules, legacy]) {
     const stockText=stock?stock+' '+unit:raw;
     const dilution=v(38).replaceAll('{濃度}',String(stock))||stockText||'無配對資料';
     if(stock&&unit==='mg/mL'&&!v(38).includes('{濃度}')&&/\d+(?:\.\d+)?\s*mg\s*\/\s*ml\b/i.test(v(38)))valid(false);
-    const d={id,gen,brand,dil_brand:brand,items,stockText,version,special,origin,
+    const d={cls,mode,lo,hi,fluids,state,reason,split,sourceUrl,targets,op,low,high,stock,id,gen,brand,dil_brand:brand,items,stockText,version,special,origin,
       dilution,recon:stockText,recon_stab:v(39),diluent:v(40),dil_stab:v(41),light:v(42),appear:v(43),container:v(44),ivset:v(45),
       finalconc:(conc?'現行條件 '+(op==='區間'?low+'–'+high:op+' '+conc[1])+' mg/mL　':'')+(v(46)?'原文備查 '+v(46):''),
       route:v(47),inftime:v(48),elim:v(49),hepatic:v(50),renal:v(51),note:v(52),caution:v(53),filter:v(54),niosh:v(55),haznote:v(56),
@@ -177,74 +140,49 @@ function joinBook([master, rules, legacy]) {
   return result;
 }
 
-// Use the full dose branches from the workbook. Never extrapolate an omitted boundary.
-function restrict(r,dose){
- const note=String(r.note||'').replace(/\s+/g,'');
- const paths=[...note.matchAll(/([<>≧≥])([\d.]+)mgin(NS|D5W)([\d.]+)ml/ig)];
- if(paths.length===2&&r.warn){
-  const keep=paths.filter(([,op,a])=>op==='<'?dose<+a:op==='>'?dose>+a:dose>=+a);
-  if(keep.length!==1)return {stop:'原表未明列這個劑量的袋型，請人工核對。'};
-  const [,, ,liquid,mL]=keep[0],size=Number(mL);
-  if(liquid!==r.liquid||size!==r.size)return {stop:'此劑量原文列 '+liquid+' '+mL+' mL，與本袋型不同。',outside:true};
-  return {rule:{...r,bounds:[size,size],min:size,max:size}};
- }
- if(r.warn&&/體重|幫浦|試驗計畫|恩慈/.test(r.warn))return {stop:r.warn};
- if(r.warn&&/^\d+(?:\.\d+)?mg\/ml$/i.test(note)){
-   const c=Number(note.replace(/mg\/ml/i,''));
-   if(c>0)return {rule:{...r,conc:['range',c,c]}};
- }
- const route=note.match(/中心靜脈.*?([0-9]+)ml.*?周邊靜脈.*?([0-9]+)ml/);
- if(route&&r.warn)return {rule:{...r,warn:r.size===+route[1]?'限中心靜脈導管，請核對途徑。':r.size===+route[2]?'限周邊靜脈導管，請核對途徑。':r.warn}};
- return {rule:r};
+function frac(s){
+ const [i,f='']=String(s).split('.');return {n:BigInt(i+f),d:10n**BigInt(f.length)}
 }
-// Exact total-volume limits. Only display two-decimal values inside the intersection.
-function frac(x){const [n,d]=fraction(x);return {n,d,open:false}}
-function quotient(x,y,open=false){const a=frac(x),b=frac(y);return {n:a.n*b.d,d:a.d*b.n,open}}
-function cmp(a,b){const delta=a.n*b.d-b.n*a.d;return delta<0n?-1:delta>0n?1:0}
-function minus(a,b){return {n:a.n*b.d-b.n*a.d,d:a.d*b.d,open:a.open}}
-function interval(r,dose){
- const drug=quotient(dose,r.stock);
- let lo=frac(r.lo),hi=frac(r.hi);
- const floor=x=>{if(cmp(x,lo)>0||cmp(x,lo)===0&&x.open)lo=x};
- const ceil=x=>{if(cmp(x,hi)<0||cmp(x,hi)===0&&x.open)hi=x};
- if(r.bounds){floor(frac(r.min));ceil(frac(r.max))}
- if(r.condition==='總量≤')ceil(frac(r.max));
- if(r.minExclusive)floor({...frac(r.minExclusive),open:true});
- if(r.conc){
-   const [op,a,b]=r.conc;
-   if(op==='range'){floor(quotient(dose,b));ceil(quotient(dose,a))}
-   else if(op==='<'||op==='≤')floor(quotient(dose,a,op==='<'));
-   else ceil(quotient(dose,a,op==='>'));
- }
- const l=minus(lo,drug),h=minus(hi,drug);
- if(cmp(l,h)>0||cmp(l,h)===0&&(l.open||h.open)||h.n<=0n)return {fail:'體積與表列限制無交集'};
- if(l.n<0n)return {fail:'藥液超過表列下限，須人工核對',review:true};
- const left=(l.n*100n+l.d-1n+(l.open?1n:0n))/l.d,right=(h.n*100n-(h.open?1n:0n))/h.d;
- const start=left<1n?1n:left;
- if(start>right)return {fail:'無符合條件的兩位小數值，請核對精度',review:true};
- const a=Number(start)/100,b=Number(right)/100;
- const label=a===b?fmt(a):fmt(a)+'–'+fmt(b);
- return {a,b,label};
+const div=(a,b)=>({n:a.n*b.d,d:a.d*b.n}),add=(a,b)=>({n:a.n*b.d+b.n*a.d,d:a.d*b.d}),sub=(a,b)=>({n:a.n*b.d-b.n*a.d,d:a.d*b.d});
+const cmp=(a,b)=>{const t=a.n*b.d-b.n*a.d;return t>0n?1:t<0n?-1:0}
+const num=z=>Number(z.n)/Number(z.d);
+const show=z=>(z.n*1000000n%z.d?'約 ':'')+fmt(num(z));
+const isTarget=d=>['濃度','總量區間'].includes(d.mode)
+function capacity(d,t){
+ const bags=[...new Map(d.items.filter(r=>!r.na&&!r.block&&d.fluids.includes(r.liquid)&&10n*t.n*frac(r.size).d<=11n*frac(r.size).n*t.d).map(r=>[r.bag,r])).values()].sort((a,b)=>a.size-b.size)
+ return bags.map(r=>r.bag)
 }
-function reviewBag(r,dose,vol){
- if(!r.na&&!r.block){
-   const branch=restrict(r,dose);
-   if(branch.stop)return {kind:branch.outside?'out':'review',range:'—',msg:branch.stop};
-   r=branch.rule;
+function solve(d,mg,vol=null,target=null,branch=''){
+ if(d.state==='停算')return {stop:d.reason||'暫停試算'};
+ if(!mg||![mg,vol,target].every(x=>x===null||Number.isFinite(x)&&x>0))return {stop:'請確認輸入值'};
+ const dose=frac(mg),drug=div(dose,frac(d.stock));
+ const check=t=>{
+  if(cmp(t,drug)<=0)return '藥液量已達或超過目標總量';
+  if(isTarget(d)&&((d.lo&&cmp(t,frac(d.lo))<0)||(d.hi&&cmp(t,frac(d.hi))>0)))return '超出表列總體積限制';
+  const c=div(dose,t);
+  if(d.op==='固定'&&cmp(c,frac(d.low))!==0)return '與固定最終濃度不符';
+  if((d.low&&cmp(c,frac(d.low))<0)||(d.high&&cmp(c,frac(d.high))>0)||(d.op==='<'&&cmp(c,frac(d.high))===0))return '超出表列濃度限制';
+  return ''
+ };
+ let totals=[],selected=d.lo;
+ if(isTarget(d))totals=(target?[target]:d.targets).map(frac);
+ else{
+  if(d.mode==='分劑量定總'&&mg===d.split)return {stop:'院內原表未列分界等值，請核對仿單與處方。'};
+  if(d.mode.startsWith('分劑量'))selected=mg<d.split?d.lo:d.hi;
+  if(['依導管','依反應'].includes(d.mode)){
+   if(!['1','2'].includes(branch))return {stop:d.mode==='依導管'?'請選擇給藥途徑。':'請確認前一週輸注反應。'};
+   selected=branch==='1'?d.lo:d.hi
+  }
+  totals=[d.mode==='定濃'?div(dose,frac(d.low)):['定液','分劑量定液','依導管'].includes(d.mode)?add(frac(selected),drug):frac(selected)]
  }
- const z=calculate(r,dose,vol);
- if(r.na||r.block||!z.range)return {kind:r.na?'na':'review',msg:z.reason,range:'—'};
- const x=interval(r,dose);
- const bad=vol!==null&&z.status==='bad';
- if(x.fail)return {kind:x.review?'review':'out',msg:x.fail,range:'—'};
- const flag=r.warn||z.warning;
+ const rows=totals.map(t=>({total:t,amount:sub(t,drug),concentration:div(dose,t),issue:check(t),bags:capacity(d,t)}))
+ let rx=null;
  if(vol!==null){
-   const v=frac(vol),drug=quotient(dose,r.stock);
-   const total={n:v.n*drug.d+drug.n*v.d,d:v.d*drug.d};
-   if(bad||r.bounds&&(cmp(total,frac(r.min))<0||cmp(total,frac(r.max))>0)||r.minExclusive&&cmp(total,frac(r.minExclusive))<=0||r.condition==='總量≤'&&cmp(total,frac(r.max))>0)
-    return {kind:'bad',range:x.label,msg:bad?z.label:'總量不符原表'};
+  const t=add(frac(vol),drug),fault=check(t);
+  const wrong=(!isTarget(d)||target!==null)&&cmp(t,totals[0])!==0;
+  rx={total:t,concentration:div(dose,t),bags:capacity(d,t),issue:fault||(wrong?'與指定體積不符':'')};
  }
- return {kind:flag?'review':'match',range:x.label,msg:flag||''};
+ return {drug,rows,rx}
 }
 const el=id=>document.getElementById(id),q=el('q'),dose=el('dose'),vol=el('vol'),pane=el('pane'),sheet=el('sheet');
 const esc=s=>String(s??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
@@ -263,8 +201,8 @@ function detail(){
  }
  html+='<h3>注意事項與監測</h3>'+pair('危害註記',d.haznote)+pair('NIOSH',d.niosh)+pair('給藥途徑',d.route)+pair('輸注時間',d.inftime)+pair('注意事項',d.caution)+pair('備註',d.note)+pair('監控參數',d.monitor)+pair('排除途徑',d.elim)+pair('肝功能',d.hepatic)+pair('腎功能',d.renal);
  if(d.ext_class||d.ext_mgmt||d.eviq.length)html+='<h3>外滲處理</h3>'+pair('院內分類',d.ext_class)+pair('處理方式',d.ext_mgmt)+d.eviq.map(x=>pair('eviQ',x.name+'\n'+x.class+'\n'+[x.compress,x.antidote].filter(Boolean).join(' ／ '))).join('');
- html+='<h3>試算依據</h3>'+pair('資料版本',d.version)+pair('計算方式','總體積取表列上下限、袋身 110% 上限及已結構化的條件交集，再扣除藥液體積。範圍向內取至小數兩位。未自動判定給藥途徑、體重及其他文字限制。');
- for(const r of d.items)html+=pair('原表 '+r.sourceRow+' 列',[r.bag,r.block?'':('公式總量 '+r.lo+'–'+r.hi+' mL'),r.note||'本列 L 欄空白',r.block||r.warn].filter(Boolean).join('\n'));
+ html+='<h3>試算依據</h3>'+pair('資料版本',d.version)+pair('五類規則',d.cls)+pair('規則說明',d.reason)+pair('參考資料',d.sourceUrl)+pair('計算方式','固定稀釋液直接使用指定量。固定總體積及一般指定總量均扣除藥液。固定濃度先反推總量。袋身 110% 僅核容量，不改變處方。');
+ for(const r of d.items)html+=pair('原表 '+r.sourceRow+' 列',[r.bag,r.block?'':('舊表總量 '+r.lo+'–'+r.hi+' mL'),r.note||'本列 L 欄空白',r.block||r.warn].filter(Boolean).join('\n'));
  el('dialogTitle').textContent=d.brand;el('detail').innerHTML=html;sheet.showModal();sheet.scrollTop=0;
 }
 function resetValues(){dose.value=vol.value='';closePanel()}
@@ -272,11 +210,19 @@ function choose(d,focus=false){
  if(current!==d)resetValues();
  current=d;index=-1;options=[];
  if(focus)q.value=d.brand;
- const active=d.items.some(r=>!r.block&&!r.na);
+ const active=d.state!=='停算';
  dose.disabled=vol.disabled=!active;
  pane.innerHTML='<div class="top"><div class="name"><b>'+esc(d.brand)+'</b><span>'+esc(d.gen)+'</span></div><button id="more" class="link">藥品資料 ↗</button></div><div id="answer"></div><div id="context"></div>';
  el('more').onclick=detail;
+ if(active&&isTarget(d)){
+  el('answer').insertAdjacentHTML('beforebegin','<div class="goal"><label for="goal">指定總量 mL</label><input id="goal" autocomplete="off" inputmode="decimal" placeholder="選填，加藥後總量"></div>');el('goal').oninput=renderAnswer;
+ }
+ if(active&&['依導管','依反應'].includes(d.mode)){
+  const opts=d.mode==='依導管'?['中心靜脈','周邊靜脈']:['前週無輸注反應','前週有輸注反應'];
+  el('answer').insertAdjacentHTML('beforebegin','<select id="branch" aria-label="特殊條件"><option value="">選擇條件</option><option value="1">'+opts[0]+'</option><option value="2">'+opts[1]+'</option></select>');el('branch').onchange=renderAnswer;
+ }
  const context=[];
+ if(active&&d.reason)context.push('<div class="tip"><b>核對　</b>'+esc(d.reason)+'</div>');
  if(d.linked.length)context.push('<div class="note">舊碼調配待核 ｜ 現行 '+esc(d.raw)+' ／ 舊調配 '+esc(d.linked[3][3])+'。監控與外滲原文見藥品資料。</div>');
  if(d.finalconc.startsWith('現行條件'))context.push('<div class="tip"><b>濃度限制　</b>'+esc(d.finalconc.split('原文備查')[0].replace('現行條件 ',''))+'</div>');
  if((d.original||d.special)&&(!d.finalconc.startsWith('現行條件')||!/^[<>≥≤0-9.\s~–-]+mg\/ml$/i.test(d.original)))context.push('<div class="tip"><b>原表條件　</b>'+esc(d.original||d.special)+'</div>');
@@ -287,52 +233,44 @@ function choose(d,focus=false){
 }
 function renderAnswer(){
  const d=current;if(!d)return;
- const a=el('answer'),doseN=numberOf(dose.value),v=numberOf(vol.value);
- const bags=[...new Set(d.items.map(r=>r.bag))].join('、');
- if(!d.items.length){a.innerHTML='<div class="note">此品項只有原調配資料，未提供 HIS5 袋型。請查藥品資料。</div>';return}
- if(dose.disabled){a.innerHTML='<div class="note">'+esc(d.items[0].na?'原表未列稀釋液，袋型計算不適用。':'暫停自動試算。'+d.items[0].block)+'</div>'+(!d.items[0].na?'<div class="tip">'+esc(bags)+'</div>':'')+'<div class="tip">'+esc(d.dilution)+'</div>';return}
- const stock=d.items[0].stock;
- const hint='<div class="hint"><span>原液 <b>'+esc(d.stockText)+'</b></span>';
- if(!doseN||Number.isNaN(v)){
-   a.innerHTML=hint+'</div>'+(doseN===null&&!Number.isNaN(v)?'<div class="empty"><h2>輸入總劑量，即可換算稀釋液體積</h2><span class="muted">表列袋型　'+esc(bags)+'</span></div>':'<div class="note">'+(Number.isNaN(v)?'已開稀釋液體積':'總劑量')+'請填大於 0 的數字，最多六位小數。</div>');return
+ const a=el('answer'),mg=numberOf(dose.value),v=numberOf(vol.value),target=el('goal')?numberOf(el('goal').value):null;
+ const note=x=>'<div class="note">'+esc(x)+'</div>';
+ const lead='<div class="hint"><b>'+esc(d.cls)+'</b>'+(d.stockText?'<span>原液 '+esc(d.stockText)+'</span>':'')+(d.state==='待核'?'<b style="color:#914400">須人工核對</b>':'')+'</div>';
+ if(d.state==='停算'){a.innerHTML=lead+note(d.reason)+(d.original?'':'<div class="tip">'+esc(d.dilution)+'</div>');return}
+ if([v,mg,target].some(Number.isNaN)){a.innerHTML=lead+note('請填大於 0 的數字，最多六位小數。');return}
+ if(!mg){a.innerHTML=lead+'<div class="empty"><h2>請輸入總劑量</h2><div class="muted">表列稀釋液　'+esc(d.fluids.join(' 或 '))+'</div></div>';return}
+ const result=solve(d,mg,v,target,el('branch')?.value)
+ if(result.stop){a.innerHTML=lead+note(result.stop);return}
+ const {drug,rows,rx}=result,ok=rows.filter(r=>!r.issue),out=rows.filter(r=>r.issue)
+ const fluids=d.fluids.join(' 或 ');
+ let h=lead;
+ if(rx){
+  const label=rx.issue||(isTarget(d)&&!target&&!rows.some(r=>cmp(rx.total,r.total)===0)?'請確認目標總量':'')||(d.state==='待核'?'仍須人工核對':d.op==='未設定'?'符合體積條件，未判定濃度':'符合已設定的數值條件')
+  h+='<div class="band '+(rx.issue?'bad':d.state==='待核'||!rx.bags.length?'warn':'')+'">已開 '+fmt(v)+' mL · '+esc(label)+'</div><div class="hint">實際總量 '+show(rx.total)+' mL　濃度 '+show(rx.concentration)+' mg/mL</div>';
+  if(!rx.bags.length)h+=note('處方總量無可配對的表列袋型，請核對容量及液種。');
+  if(isTarget(d)&&!target&&!rx.issue&&!rows.some(r=>cmp(rx.total,r.total)===0))h+=note('處方總量與預設值不同，請確認醫師指定總量。');
  }
- const drug=doseN/stock,total=v+drug;
- const rows=d.items.map(r=>({r,...reviewBag(r,doseN,v)}));
- if(rows.every(y=>y.kind==='out'&&y.msg.startsWith('此劑量原文列'))){
-   a.innerHTML=hint+'</div><div class="note">'+esc(rows[0].msg)+'原表與袋型無法配對，暫不提供開立量。</div>';return
+ const title=d.state==='待核'?'試算稀釋液 · 待核對':'應開稀釋液';
+ const unit='<small> mL</small>';
+ if(ok.length===1){
+  const r=ok[0];
+  h+='<div class="direct"'+(d.state==='待核'?' style="background:#fff3d9;color:#774108"':'')+'><div>'+title+'</div><strong>'+esc(fluids)+'　'+show(r.amount)+' mL</strong><div>藥液 '+show(drug)+' mL　＋　稀釋液 '+show(r.amount)+' mL　＝　總量 '+show(r.total)+' mL</div><div>最終濃度 '+show(r.concentration)+' mg/mL</div></div>'
+ }else if(ok.length>1){
+  h+='<div class="band '+(d.state==='待核'?'warn':'')+'">'+esc(fluids)+'　·　藥液 '+show(drug)+' mL</div><div class="line head"><span>目標總量</span><span>濃度 mg/mL</span><span>'+title+'</span></div>';
+  for(const r of ok)h+='<div class="line"><b>'+show(r.total)+unit+'</b><span>'+show(r.concentration)+'</span><strong>'+show(r.amount)+unit+'</strong></div>';
+ }else{
+  h+=note(rows.length===1?out[0].issue+'，不提供開立量。':'預設總量均未符合數值條件。請核對劑量及指定總體積。')
  }
- const hits=rows.filter(y=>y.kind==='match'),review=rows.filter(y=>y.kind==='review'),others=rows.filter(y=>!['match','review'].includes(y.kind));
- const head='<div class="line head"><span>稀釋液</span><span>袋型 mL</span><span>開立體積 mL</span></div>';
- function lines(items){
-  const grouped=[];
-  for(const y of items){
-   const same=grouped.find(g=>g.r.size===y.r.size&&g.range===y.range&&g.msg===y.msg&&g.kind===y.kind&&y.r.bag.endsWith(' mL')&&g.r.bag.endsWith(' mL')&&!g.fluids.includes(y.r.liquid));
-   if(same)same.fluids.push(y.r.liquid);else grouped.push({...y,fluids:[y.r.liquid]})
-  }
-  grouped.sort((x,y)=>x.r.size-y.r.size);
-  return grouped.map(({r,range,msg,kind,fluids})=>'<div class="line '+kind+'"><b>'+esc(fluids.join(' 或 '))+'</b><span>'+esc(r.bag.slice(r.liquid.length).trim().replace(' mL',''))+'</span><strong>'+esc(range)+'</strong>'+(msg?'<em>'+esc(msg)+'</em>':'')+'</div>').join('')
+ if(out.length&&ok.length)h+='<details><summary>未列入的總量（'+out.length+'）</summary>'+out.map(r=>'<div class="tip">'+show(r.total)+' mL　'+esc(r.issue)+'</div>').join('')+'</details>';
+ const checked=ok.slice();
+ if(rx&&!ok.some(r=>cmp(r.total,rx.total)===0))checked.unshift(rx);
+ if(checked.length){
+  const compact=checked.map(r=>'<div class="tip"><b>'+(r===rx?'已開':'')+'總量 '+show(r.total)+' mL</b>　'+esc(r.bags.join('、')||'無可用袋型，請核對')+'</div>').join('');
+  if(ok.some(r=>!r.bags.length))h+=note('部分總量無符合容量的表列袋型。請另核對容器，不自動調整稀釋液量。');
+  h+='<details '+(checked.length===1?'open':'')+'><summary>袋型容量核對 · 僅檢查 110% 上限</summary>'+compact+'<div class="tip">袋身標示容量不等於開立量。請核對實際裝量與液種。</div></details>';
  }
- let html=hint+'<span>藥液 <b>'+fmt(drug)+' mL</b></span>'+(v!==null?'<span>總量 <b>'+fmt(total)+' mL</b></span><span>最終濃度 <b>'+fmt(doseN/total)+' mg/mL</b></span>':'')+'</div><div id="results">';
- if(hits.length){
-  const first=hits[0],single=hits.every(y=>y.range===first.range&&y.r.size===first.r.size&&y.r.bag.endsWith(' mL'));
-  if(single){
-   const bags=hits.map(y=>y.r.liquid).join(' 或 ');
-   html+='<div class="direct"><div>'+(v===null?'稀釋液開立體積 · 已扣藥液量':fmt(v)+' mL 符合下列'+(hits.every(y=>y.r.conc)?'體積及濃度':'體積')+'條件')+'</div><strong>'+esc(bags)+'　'+esc(first.range)+' mL</strong><span>使用 '+esc(first.r.size)+' mL 袋型</span></div>';
-  }else html+='<div class="band">'+(v===null?'稀釋液開立範圍 · 已扣藥液量':fmt(v)+' mL 符合下列袋型的'+(hits.every(y=>y.r.conc)?'體積及濃度':'體積')+'條件')+'</div>'+head+lines(hits);
-  html+='<div class="tip">'+(hits.every(y=>y.r.conc)?'已納入表列濃度限制。':'僅核對表列體積，未判定最終濃度。')+(v!==null?'請比對處方的稀釋液種類及袋型。':'')+'</div>';
- }else if(!review.length){
-   html+='<div class="band bad">'+(v!==null?'已開體積未符合任何表列袋型':'此劑量無符合表列條件的袋型')+'</div>';
- }
- if(review.length){
-  if(review.every(y=>y.range==='—'&&y.msg===review[0].msg)){
-   html+='<div class="note">'+esc(review[0].msg)+'</div>';
-  }else html+='<div class="band warn">'+(hits.length?'其他袋型須核對':'須人工核對 · 不可直接開立')+'</div>'+head.replace('開立體積','試算體積')+lines(review)
- }
- if(others.length){
-  const body=head+lines(others);
-  html+=hits.length||review.length?'<details><summary>不符合的袋型（'+others.length+'）</summary>'+body+'</details>':body;
- }
- a.innerHTML=html+'</div>';
+ if(ok.some(r=>r.amount.n*1000000n%r.amount.d))h+='<div class="tip">「約」為顯示近似值。試算不設取位容差，實際取量須複核。</div>';
+ a.innerHTML=h;
 }
 function search(){
  const key=norm(q.value);
@@ -346,7 +284,7 @@ function search(){
  if(!key){
   pane.innerHTML='<div class="empty"><h2>查藥名，輸入總劑量</h2><span class="muted">直接看稀釋液與開立體積。已有處方時，再填入稀釋液 mL 核對。</span><div class="shortcuts"></div></div>';
   const box=pane.querySelector('.shortcuts');
-  for(const d of options.filter(x=>x.items.some(r=>!r.block&&!r.warn)).slice(0,5)){
+  for(const d of options.filter(x=>x.state==='試算').slice(0,5)){
    const btn=document.createElement('button');btn.textContent=d.brand;btn.onclick=()=>choose(d,true);box.append(btn)
   }
   const btn=document.createElement('button');btn.textContent='全部 '+options.length+' 項';btn.onclick=showList;box.append(btn);return
@@ -405,7 +343,7 @@ el('pickBook').onchange=async e=>{
 };
 el('loadBook').onclick=chooseBook;
 const snapshot=/*DATA*/null;
-try{if(snapshot)install(snapshot,'內建 1151223 · 未連結 Excel');else clearBook('請連結本機單表維護 Excel。')}
+try{if(snapshot)install(snapshot,'五類版 · 內建 1151223 · 未連結 Excel');else clearBook('請連結本機五類規則 Excel。')}
 catch(e){clearBook('內建資料驗證失敗，請選取正確工作簿。')}
 window.addEventListener('focus',syncBook);
 setInterval(()=>{if(!document.hidden)syncBook()},5000);
